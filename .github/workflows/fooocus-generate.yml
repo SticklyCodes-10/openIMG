@@ -1,0 +1,185 @@
+name: Fooocus image generation
+
+on:
+  workflow_dispatch:
+    inputs:
+      prompt:
+        description: "Image prompt"
+        required: true
+        type: string
+      negative_prompt:
+        description: "Things to avoid"
+        required: false
+        default: "low quality, blurry, distorted"
+        type: string
+      preset:
+        description: "Fooocus model preset"
+        required: true
+        default: default
+        type: choice
+        options:
+          - default
+          - realistic
+          - anime
+      performance:
+        description: "Generation speed/quality"
+        required: true
+        default: Speed
+        type: choice
+        options:
+          - Speed
+          - Quality
+          - Extreme Speed
+      aspect_ratio:
+        description: "Output aspect ratio"
+        required: true
+        default: "1024*1024"
+        type: choice
+        options:
+          - "1024*1024"
+          - "1152*896"
+          - "896*1152"
+          - "1216*832"
+          - "832*1216"
+      image_count:
+        description: "Number of images (1-4)"
+        required: true
+        default: "1"
+        type: choice
+        options:
+          - "1"
+          - "2"
+          - "3"
+          - "4"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: fooocus-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  generate:
+    # GitHub-hosted runners do not provide a supported CUDA GPU. Add a self-hosted
+    # Linux runner with the "gpu" label and an NVIDIA driver/CUDA-compatible GPU.
+    runs-on: [self-hosted, linux, x64, gpu]
+    timeout-minutes: 360
+    env:
+      PROMPT: ${{ inputs.prompt }}
+      NEGATIVE_PROMPT: ${{ inputs.negative_prompt }}
+      PRESET: ${{ inputs.preset }}
+      PERFORMANCE: ${{ inputs.performance }}
+      ASPECT_RATIO: ${{ inputs.aspect_ratio }}
+      IMAGE_COUNT: ${{ inputs.image_count }}
+    steps:
+      - name: Check out this repository
+        uses: actions/checkout@v4
+
+      - name: Check GPU
+        run: nvidia-smi
+
+      - name: Set up Python 3.10
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.10"
+          cache: pip
+
+      - name: Install Fooocus API runtime
+        run: |
+          git clone --depth 1 https://github.com/mrhan1993/Fooocus-API.git Fooocus-API
+          python -m pip install --upgrade pip
+          python -m pip install -r Fooocus-API/requirements.txt
+          python -m pip install requests
+
+      - name: Start Fooocus API
+        run: |
+          cd Fooocus-API
+          nohup python main.py --listen 127.0.0.1 --port 8888 > ../fooocus-api.log 2>&1 &
+          echo $! > ../fooocus-api.pid
+          cd ..
+          for attempt in $(seq 1 180); do
+            if curl --fail --silent http://127.0.0.1:8888/docs >/dev/null; then
+              echo "Fooocus API is ready"
+              exit 0
+            fi
+            sleep 10
+          done
+          echo "Fooocus API did not become ready; recent log:"
+          tail -n 150 fooocus-api.log
+          exit 1
+
+      - name: Generate images
+        run: |
+          mkdir -p output
+          python - <<'PY'
+          import json
+          import os
+          import pathlib
+          import requests
+          import sys
+
+          preset_models = {
+              "default": "juggernautXL_v8Rundiffusion.safetensors",
+              "realistic": "realisticStockPhoto_v20.safetensors",
+              "anime": "animaPencilXL_v500.safetensors",
+          }
+          payload = {
+              "prompt": os.environ["PROMPT"],
+              "negative_prompt": os.environ["NEGATIVE_PROMPT"],
+              "style_selections": ["Fooocus V2"],
+              "performance_selection": os.environ["PERFORMANCE"],
+              "aspect_ratios_selection": os.environ["ASPECT_RATIO"],
+              "image_number": int(os.environ["IMAGE_COUNT"]),
+              "image_seed": -1,
+              "base_model_name": preset_models[os.environ["PRESET"]],
+              "save_extension": "png",
+              "save_meta": True,
+              "async_process": False,
+              "image_prompts": [],
+          }
+          response = requests.post(
+              "http://127.0.0.1:8888/v1/generation/text-to-image",
+              json=payload,
+              headers={"accept": "application/json"},
+              timeout=14400,
+          )
+          response.raise_for_status()
+          data = response.json()
+          if isinstance(data, dict) and data.get("job_id"):
+              raise RuntimeError(
+                  "API returned an asynchronous job. This workflow expects synchronous results."
+              )
+          if isinstance(data, dict):
+              data = data.get("images", data.get("results", []))
+          if not isinstance(data, list) or not data:
+              raise RuntimeError(f"No generated image results returned: {json.dumps(data)[:2000]}")
+          saved = 0
+          for index, item in enumerate(data, 1):
+              if not isinstance(item, dict) or not item.get("base64"):
+                  continue
+              import base64
+              image = base64.b64decode(item["base64"])
+              path = pathlib.Path("output") / f"fooocus-{index:02d}.png"
+              path.write_bytes(image)
+              saved += 1
+          if not saved:
+              raise RuntimeError(f"API returned no base64 images: {json.dumps(data)[:2000]}")
+          print(f"Saved {saved} image(s) to output/")
+          PY
+
+      - name: Upload generated images only
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: fooocus-images-${{ github.run_number }}
+          path: output/*.png
+          if-no-files-found: error
+          retention-days: 7
+
+      - name: Stop Fooocus API
+        if: always()
+        run: |
+          if [ -f fooocus-api.pid ]; then
+            kill "$(cat fooocus-api.pid)" 2>/dev/null || true
+          fi
