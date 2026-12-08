@@ -95,7 +95,7 @@ jobs:
       - name: Start Fooocus API
         run: |
           cd Fooocus-API
-          nohup python main.py --listen 127.0.0.1 --port 8888 > ../fooocus-api.log 2>&1 &
+          nohup python main.py --host 127.0.0.1 --port 8888 > ../fooocus-api.log 2>&1 &
           echo $! > ../fooocus-api.pid
           cd ..
           for attempt in $(seq 1 180); do
