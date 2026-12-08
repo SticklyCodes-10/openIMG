@@ -4,13 +4,14 @@ on:
   workflow_dispatch:
     inputs:
       prompt:
-        description: "Image prompt"
+        description: "Example prompt (edit before running)"
         required: true
+        default: "A cinematic photo of a cozy modern cabin in a snowy pine forest at sunrise, warm glowing windows, realistic details, soft golden light"
         type: string
       negative_prompt:
-        description: "Things to avoid"
+        description: "Example things to avoid"
         required: false
-        default: "low quality, blurry, distorted"
+        default: "low quality, blurry, distorted, extra fingers, bad anatomy, watermark, text"
         type: string
       preset:
         description: "Fooocus model preset"
@@ -117,7 +118,6 @@ jobs:
           import os
           import pathlib
           import requests
-          import sys
 
           preset_models = {
               "default": "juggernautXL_v8Rundiffusion.safetensors",
