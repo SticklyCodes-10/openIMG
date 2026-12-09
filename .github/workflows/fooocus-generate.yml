@@ -62,9 +62,9 @@ concurrency:
 
 jobs:
   generate:
-    # GitHub-hosted runners do not provide a supported CUDA GPU. Add a self-hosted
-    # Linux runner with the "gpu" label and an NVIDIA driver/CUDA-compatible GPU.
-    runs-on: [self-hosted, linux, x64, gpu]
+    # Standard GitHub-hosted runner; Fooocus is forced to CPU because hosted
+    # runners do not provide an NVIDIA CUDA GPU. CPU generation is very slow.
+    runs-on: ubuntu-latest
     timeout-minutes: 360
     env:
       PROMPT: ${{ inputs.prompt }}
@@ -76,9 +76,6 @@ jobs:
     steps:
       - name: Check out this repository
         uses: actions/checkout@v4
-
-      - name: Check GPU
-        run: nvidia-smi
 
       - name: Set up Python 3.10
         uses: actions/setup-python@v5
@@ -93,10 +90,10 @@ jobs:
           python -m pip install -r Fooocus-API/requirements.txt
           python -m pip install requests
 
-      - name: Start Fooocus API
+      - name: Start Fooocus API in CPU mode
         run: |
           cd Fooocus-API
-          nohup python main.py --host 127.0.0.1 --port 8888 > ../fooocus-api.log 2>&1 &
+          nohup python main.py --host 127.0.0.1 --port 8888 --always-cpu > ../fooocus-api.log 2>&1 &
           echo $! > ../fooocus-api.pid
           cd ..
           for attempt in $(seq 1 180); do
@@ -114,6 +111,7 @@ jobs:
         run: |
           mkdir -p output
           python - <<'PY'
+          import base64
           import json
           import os
           import pathlib
@@ -158,7 +156,6 @@ jobs:
           for index, item in enumerate(data, 1):
               if not isinstance(item, dict) or not item.get("base64"):
                   continue
-              import base64
               image = base64.b64decode(item["base64"])
               path = pathlib.Path("output") / f"fooocus-{index:02d}.png"
               path.write_bytes(image)
